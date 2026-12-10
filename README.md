@@ -1,7 +1,7 @@
 # Fourier Angle Alignment
 **[CVPR 2026]** Official implementation of *Fourier Angle Alignment for Oriented Object Detection in Remote Sensing*
 
-The paper is available at [arxiv](https://arxiv.org/abs/2602.23790).
+The paper is available at [cvf](https://openaccess.thecvf.com/content/CVPR2026/html/Gu_Fourier_Angle_Alignment_for_Oriented_Object_Detection_in_Remote_Sensing_CVPR_2026_paper.html) and [arxiv](https://arxiv.org/abs/2602.23790).
 
 Interested readers are also referred to a [Note](https://zhuanlan.zhihu.com/p/2022009702469435961) about this work in Zhihu.
 
