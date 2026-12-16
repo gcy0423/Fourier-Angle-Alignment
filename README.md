@@ -1,7 +1,7 @@
 # Fourier Angle Alignment
 **[CVPR 2026]** Official implementation of *Fourier Angle Alignment for Oriented Object Detection in Remote Sensing*
 
-The paper is available at [cvf](https://openaccess.thecvf.com/content/CVPR2026/html/Gu_Fourier_Angle_Alignment_for_Oriented_Object_Detection_in_Remote_Sensing_CVPR_2026_paper.html) and [arxiv](https://arxiv.org/abs/2602.23790).
+The paper is available at [CVF Open Access](https://openaccess.thecvf.com/content/CVPR2026/html/Gu_Fourier_Angle_Alignment_for_Oriented_Object_Detection_in_Remote_Sensing_CVPR_2026_paper.html) and [arXiv](https://arxiv.org/abs/2602.23790).
 
 Interested readers are also referred to a [Note](https://zhuanlan.zhihu.com/p/2022009702469435961) about this work in Zhihu.
 
@@ -120,7 +120,7 @@ model = dict(
 
 ## 📖 Citation
 
-If you find this work useful for your research, please consider citing our paper:
+If you find this project helpful for your research, please consider citing our paper:
 
 ```
 @InProceedings{gcy2026faa,
@@ -130,6 +130,14 @@ If you find this work useful for your research, please consider citing our paper
   month={June},
   year={2026},
   pages={42225-42235}
+}
+
+@Article{gcy2026fasa,
+  title={Frequency-Aware Spatial Alignment for Oriented Object Detection in Remote Sensing Images},
+  author={Gu, Changyu and Fu, Ying and Chen, Linwei and Gu, Lin},
+  journal={IEEE Transactions on Geoscience and Remote Sensing},
+  year={2026},
+  doi={10.1109/TGRS.2026.3763780}
 }
 ```
 
