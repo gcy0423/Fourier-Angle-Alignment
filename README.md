@@ -1,7 +1,7 @@
 # Fourier Angle Alignment
 **[CVPR 2026]** Official implementation of *Fourier Angle Alignment for Oriented Object Detection in Remote Sensing*
 
-## News
+## 📢 News
 
 **2026-12-19** Our updated [CUDA operators](./mmrotate/models/necks/faa_cuda.py) substantially speed up inference for FAAFusion and FAA Head. They are **fully compatible with existing FAA checkpoints and require no retraining**.
 
