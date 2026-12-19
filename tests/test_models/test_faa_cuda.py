@@ -1,4 +1,4 @@
-"""Regression tests for the optional FAA inference backend. No dataset required."""
+"""Regression tests for the FAA inference backend. No dataset required."""
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +7,7 @@ import torch
 from mmcv import Config
 
 from mmrotate.models import build_detector
-from mmrotate.models.necks.faa_cvpr_cuda_v8 import CVPRFusionV8, FAAHeadCVPRV8
+from mmrotate.models.necks.faa_cuda import FAAFusionCUDA, FAAHeadCUDA
 from mmrotate.models.necks.faafusion import FAAFusion
 from mmrotate.models.roi_heads.bbox_heads.faa_head import FAAHead
 
@@ -21,25 +21,37 @@ def exact(a, b):
     torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-def detector(name):
-    cfg = Config.fromfile(str(CONFIGS / (name + '.py')))
-    cfg.model.backbone.init_cfg = None
-    return build_detector(cfg.model)
-
-
 class TestFAACompatibility(unittest.TestCase):
+    def test_faa_configs(self):
+        for path in sorted(CONFIGS.glob('*.py')):
+            with self.subTest(config=path.name):
+                cfg = Config.fromfile(str(path))
+                head_only = path.stem.endswith('_faahead')
+                neck = 'FPN' if head_only else 'FAAFusionFPNCUDA'
+                self.assertEqual(cfg.model.neck.type, neck)
+                self.assertEqual(cfg.model.roi_head.bbox_head.type, 'FAAHeadCUDA')
+        alias = Config.fromfile(str(CONFIGS / (BASE + '_cuda.py')))
+        base = Config.fromfile(str(CONFIGS / (BASE + '.py')))
+        self.assertEqual(alias.model, base.model)
+
     def test_config_and_checkpoint(self):
-        original = detector(BASE)
-        fast = detector(BASE + '_cuda')
-        self.assertIsInstance(fast.neck.fam_modules[2], CVPRFusionV8)
-        self.assertIsInstance(fast.roi_head.bbox_head, FAAHeadCVPRV8)
+        cfg = Config.fromfile(str(CONFIGS / (BASE + '.py')))
+        cfg.model.backbone.init_cfg = None
+        fast = build_detector(cfg.model)
+        cfg.model.neck.type = 'FAAFusionFPN'
+        cfg.model.roi_head.bbox_head.type = 'FAAHead'
+        original = build_detector(cfg.model)
+        self.assertIs(type(original.neck.fam_modules[2]), FAAFusion)
+        self.assertIs(type(original.roi_head.bbox_head), FAAHead)
+        self.assertIsInstance(fast.neck.fam_modules[2], FAAFusionCUDA)
+        self.assertIsInstance(fast.roi_head.bbox_head, FAAHeadCUDA)
         fast.load_state_dict(original.state_dict(), strict=True)
         exact(original.state_dict(), fast.state_dict())
         original.load_state_dict(fast.state_dict(), strict=True)
 
     def test_cpu_fallback(self):
         original = FAAFusion(c_mid=2).eval()
-        fast = CVPRFusionV8(c_mid=2).eval()
+        fast = FAAFusionCUDA(c_mid=2).eval()
         fast.load_state_dict(original.state_dict(), strict=True)
         high, low = torch.randn(1, 256, 5, 5), torch.randn(1, 256, 10, 10)
         with torch.no_grad():
@@ -54,7 +66,7 @@ class TestFAACUDA(unittest.TestCase):
     @torch.no_grad()
     def test_fusion(self):
         original = FAAFusion(c_mid=64).cuda().eval()
-        fast = CVPRFusionV8(c_mid=64).cuda().eval()
+        fast = FAAFusionCUDA(c_mid=64).cuda().eval()
         fast.load_state_dict(original.state_dict(), strict=True)
         # Also check before reconstruction so LayerScale cannot hide errors.
         aligned = []
@@ -79,7 +91,7 @@ class TestFAACUDA(unittest.TestCase):
     @torch.no_grad()
     def test_head(self):
         original = FAAHead(**HEAD).cuda().eval()
-        fast = FAAHeadCVPRV8(**HEAD).cuda().eval()
+        fast = FAAHeadCUDA(**HEAD).cuda().eval()
         fast.load_state_dict(original.state_dict(), strict=True)
         for n in (1, 33, 2000):
             x = torch.randn(n, 256, 7, 7, device='cuda')

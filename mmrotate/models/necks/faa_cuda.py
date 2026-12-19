@@ -1,4 +1,4 @@
-"""FP32 inference operators for the unmodified CVPR FAA checkpoint."""
+"""CUDA inference operators compatible with the original FAA checkpoints."""
 
 import ctypes as ct
 import math
@@ -322,7 +322,7 @@ class _RuntimeTables:
         return super()._apply(fn)
 
 
-class CVPRFusionV8(_RuntimeTables, FAAFusion):
+class FAAFusionCUDA(_RuntimeTables, FAAFusion):
     """Per-channel valid windows and original bilinear high-level features."""
 
     def _table_for(self, x):
@@ -394,7 +394,7 @@ class CVPRFusionV8(_RuntimeTables, FAAFusion):
 
 
 @ROTATED_NECKS.register_module()
-class FAAFusionFPNCVPRV8(FAAFusionFPN):
+class FAAFusionFPNCUDA(FAAFusionFPN):
     def __init__(
         self,
         in_channels,
@@ -436,12 +436,12 @@ class FAAFusionFPNCVPRV8(FAAFusionFPN):
         self.fusion_modes = fusion_modes
         opts = dict(m=7, c_mid=64) if fam_cfg is None else fam_cfg
         self.fam_modules = nn.ModuleList(
-            CVPRFusionV8(**opts) if m == 'faa' else None for m in fusion_modes
+            FAAFusionCUDA(**opts) if m == 'faa' else None for m in fusion_modes
         )
 
 
 @ROTATED_HEADS.register_module()
-class FAAHeadCVPRV8(_RuntimeTables, FAAHead):
+class FAAHeadCUDA(_RuntimeTables, FAAHead):
     """Keep the 256 independent rotations, gamma and original shared FCs."""
 
     def estimate(self, x):
