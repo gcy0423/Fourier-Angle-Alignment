@@ -89,6 +89,35 @@ class TestFAACUDA(unittest.TestCase):
         self.assertIsNone(fast._table)
 
     @torch.no_grad()
+    def test_dynamic_fusion(self):
+        original = FAAFusion(c_mid=64, layer_scale_init_value=1.).cuda().eval()
+        fast = FAAFusionCUDA(c_mid=64).cuda().eval()
+        fast.load_state_dict(original.state_dict(), strict=True)
+        aligned = []
+        for module in (original, fast):
+            module.recon.register_forward_pre_hook(
+                lambda mod, inputs: aligned.append(inputs[0]))
+
+        # Reuse one module, including width changes, a partial tile, an
+        # odd-sized output, and the smallest possible valid 7x7 window.
+        for h, w in [(200, 200), (144, 200), (200, 184), (39, 39),
+                     (7, 7), (7, 38), (9, 11), (256, 256), (200, 200)]:
+            with self.subTest(h=h, w=w):
+                high = torch.randn(1, 256, (h + 1) // 2, (w + 1) // 2, device='cuda')
+                low = torch.randn(1, 256, h, w, device='cuda')
+                aligned.clear()
+                exact(original(high, low), fast(high, low))
+                self.assertIsNotNone(fast._table)
+                self.assertEqual(fast._table[3], w)
+                exact(aligned[0], aligned[1])
+        with self.assertRaises(ValueError):
+            fast.align(low[:, :64], high[:, :64])
+        exact(original.state_dict(), fast.state_dict())
+        fast.load_state_dict(original.state_dict(), strict=True)
+        self.assertIsNone(fast._table)
+        exact(original(low, low), fast(low, low))
+
+    @torch.no_grad()
     def test_head(self):
         original = FAAHead(**HEAD).cuda().eval()
         fast = FAAHeadCUDA(**HEAD).cuda().eval()

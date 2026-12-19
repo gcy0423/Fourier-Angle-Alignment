@@ -67,12 +67,17 @@ def _kernels(device):
         functions[name] = func
 
     def launch(name, threads, *args):
+        # Elementwise neck kernels have 64 items per spatial location. When
+        # both sides are odd use full 64-thread blocks, never a partial tail.
+        block = 128 if threads % 128 == 0 else 64
+        if threads % block:
+            raise ValueError(f'Invalid FAA launch size for {name}: {threads}')
         vals = [ct.c_void_p(t.data_ptr()) if torch.is_tensor(t) else ct.c_int(t) for t in args]
         params = (ct.c_void_p * len(vals))(*(ct.addressof(v) for v in vals))
         stream = ct.c_void_p(torch.cuda.current_stream(device).cuda_stream)
         _check(
             driver.cuLaunchKernel(
-                functions[name], (threads + 127) // 128, 1, 1, 128, 1, 1, 0, stream, params, None
+                functions[name], threads // block, 1, 1, block, 1, 1, 0, stream, params, None
             ),
             name,
         )
@@ -141,18 +146,19 @@ __device__ __forceinline__ void second7(float2* v, float* amp) {
 
 // One block evaluates 32 adjacent valid 7x7 patches per projected channel.
 // The real-input fft2 in the checkpoint's environment transforms y first.
-extern "C" __global__ void neck_pick(const float* x, const float* rho, int* ids) {
+__device__ __forceinline__ void pick_windows(const float* x, const float* rho, int* ids,
+                                            int h, int w, int tiles) {
     __shared__ float2 buf[4][38];
     __shared__ Peak best[4][32];
     const int tid=threadIdx.x, lane=tid%32, k=tid/32;
-    const int row=blockIdx.x/8, x0=blockIdx.x%8*32;
-    const int c=row/250, y=row%250;
-    const int off=(c*256+y)*256+x0;
+    const int row=blockIdx.x/tiles, x0=blockIdx.x%tiles*32;
+    const int c=row/(h-6), y=row%(h-6);
+    const int off=(c*h+y)*w+x0;
     if(tid<38) {
         float r[4]={}, j[4]={};
-        if(x0+tid<256) {
+        if(x0+tid<w) {
             const float* a=x+off+tid;
-            dot7(a[0],a[256],a[512],a[768],a[1024],a[1280],a[1536],r,j);
+            dot7(a[0],a[w],a[2*w],a[3*w],a[4*w],a[5*w],a[6*w],r,j);
         }
         #pragma unroll
         for(int t=0;t<4;++t) buf[t][tid]=make_float2(r[t],-j[t]);
@@ -168,11 +174,21 @@ extern "C" __global__ void neck_pick(const float* x, const float* rho, int* ids)
     for(int a=0;a<7;++a) neck_score(top,k,a,mag[a],rho);
     best[k][lane]=top;
     __syncthreads();
-    if(k==0 && x0+lane<250) {
+    if(k==0 && x0+lane<w-6) {
         #pragma unroll
         for(int t=1;t<4;++t) top.add(best[t][lane].value,best[t][lane].idx);
-        ids[row*250+x0+lane]=top.idx;
+        ids[row*(w-6)+x0+lane]=top.idx;
     }
+}
+
+// Preserve constant folding for the original 1024x1024 inference path.
+extern "C" __global__ void neck_pick(const float* x, const float* rho, int* ids) {
+    pick_windows(x,rho,ids,256,256,8);
+}
+
+extern "C" __global__ void neck_pick_hw(const float* x, const float* rho, int* ids,
+                                      int h, int w, int tiles) {
+    pick_windows(x,rho,ids,h,w,tiles);
 }
 
 // FAA Head uses a different transform order and its stored 7x4 frequency grid.
@@ -226,29 +242,39 @@ extern "C" __global__ void pairs(const int* lo, const int* hi, const int* table,
     index[i]=table[lo[i]*48+hi[i]]*49;
 }
 
-extern "C" __global__ void rotate_fold(const float* x, const int* index,
-      const int4* offset, const float4* weight, float* out) {
+__device__ __forceinline__ void fold_windows(const float* x, const int* index,
+      const int4* offset, const float4* weight, float* out, int height, int width) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
-    const int c=i/65536, y=i/256%256, col=i%256;
+    const int c=i/(height*width), y=i/width%height, col=i%width;
     int count=0;
     float total=0.f;
     // Iterate over valid patch origins in the same order as col2im.
     #pragma unroll 1
     for(int j=6;j>=0;--j) {
         int a=y-j;
-        if ((unsigned)a>=250) continue;
+        if ((unsigned)a>=(unsigned)(height-6)) continue;
         #pragma unroll
         for(int k=6;k>=0;--k) {
             int b=col-k;
-            if ((unsigned)b>=250) continue;
-            int p=(c*250+a)*250+b;
+            if ((unsigned)b>=(unsigned)(width-6)) continue;
+            int p=(c*(height-6)+a)*(width-6)+b;
             int entry=index[p]+j*7+k;
             float4 w=weight[entry];
-            if(w.x!=0.f) total+=sample(x+(c*256+a)*256+b,offset[entry],w);
+            if(w.x!=0.f) total+=sample(x+(c*height+a)*width+b,offset[entry],w);
             ++count;
         }
     }
     out[i]=total/(count+1.e-8f);
+}
+
+extern "C" __global__ void rotate_fold(const float* x, const int* index,
+      const int4* offset, const float4* weight, float* out) {
+    fold_windows(x,index,offset,weight,out,256,256);
+}
+
+extern "C" __global__ void rotate_fold_hw(const float* x, const int* index,
+      const int4* offset, const float4* weight, float* out, int h, int w) {
+    fold_windows(x,index,offset,weight,out,h,w);
 }
 
 extern "C" __global__ void roi_align(const float* x,const int* idx,
@@ -267,7 +293,8 @@ extern "C" __global__ void merge(const float4* low, const float4* up,
                        a.z+(s*c.z+b.z),a.w+(s*c.w+b.w));
 }
 """
-_NAMES = ('neck_pick', 'rotate_fold', 'roi_pick', 'roi_align', 'merge', 'pairs')
+_NAMES = ('neck_pick', 'rotate_fold', 'neck_pick_hw', 'rotate_fold_hw',
+          'roi_pick', 'roi_align', 'merge', 'pairs')
 
 
 def _eligible(m, x):
@@ -326,30 +353,55 @@ class FAAFusionCUDA(_RuntimeTables, FAAFusion):
     """Per-channel valid windows and original bilinear high-level features."""
 
     def _table_for(self, x):
-        if self._table is None or self._table[0].device != x.device:
+        width = x.size(-1)
+        table = self._table
+        if table is None or table[0].device != x.device:
             self._check_mask(49, 0)
             angles = self.valid_thetas.remainder(math.pi)
             delta = (angles[:, None] - angles[None, :]).flatten()
             angles, inverse = torch.unique(delta, return_inverse=True)
-            offsets, weights = _lookup(self._rotate_spatial_patch, angles, 256)
-            self._table = (inverse.int().contiguous(), offsets, weights)
-        return self._table
+            offsets, weights = _lookup(self._rotate_spatial_patch, angles, width)
+            table = (inverse.int().contiguous(), offsets, weights, width)
+            self._table = table
+        elif width != table[3]:
+            # Only the row stride changes. Keep a single table even for a
+            # stream of images with many different aspect ratios.
+            mapping, offsets, weights, stride = table
+            rows = offsets // stride
+            offsets = offsets + rows * (width - stride)
+            table = (mapping, offsets, weights, width)
+            self._table = table
+        return table[:3]
 
     def estimate(self, x):
-        if x.shape != (1, 64, 256, 256) or not x.is_cuda or x.dtype != torch.float32:
-            raise ValueError('Expected [1,64,256,256] FP32 CUDA projection')
-        ids = x.new_empty((64, 250, 250), dtype=torch.int32)
-        _kernels(x.device)('neck_pick', 64 * 250 * 8 * 128, x.contiguous(), self.valid_rhos, ids)
+        if (x.ndim != 4 or x.shape[:2] != (1, 64) or min(x.shape[-2:]) < 7
+                or x.numel() > 2**31 - 1 or not x.is_cuda or x.dtype != torch.float32):
+            raise ValueError('Expected [1,64,H,W] FP32 CUDA projection with H,W >= 7')
+        h, w = x.shape[-2:]
+        ids = x.new_empty((64, h - 6, w - 6), dtype=torch.int32)
+        run = _kernels(x.device)
+        if (h, w) == (256, 256):
+            run('neck_pick', 64 * 250 * 8 * 128, x.contiguous(), self.valid_rhos, ids)
+        else:
+            tiles = (w - 6 + 31) // 32
+            run('neck_pick_hw', 64 * (h - 6) * tiles * 128,
+                x.contiguous(), self.valid_rhos, ids, h, w, tiles)
         return ids
 
     def align(self, low, high):
+        if low.shape != high.shape or low.device != high.device:
+            raise ValueError('Projected FAA features must have the same shape and device')
         a, b = self.estimate(low), self.estimate(high)
         out = torch.empty_like(high, memory_format=torch.contiguous_format)
         mapping, offsets, weights = self._table_for(low)
         ids = torch.empty_like(a)
         run = _kernels(low.device)
         run('pairs', ids.numel(), a, b, mapping, ids)
-        run('rotate_fold', out.numel(), high.contiguous(), ids, offsets, weights, out)
+        h, w = high.shape[-2:]
+        if (h, w) == (256, 256):
+            run('rotate_fold', out.numel(), high.contiguous(), ids, offsets, weights, out)
+        else:
+            run('rotate_fold_hw', out.numel(), high.contiguous(), ids, offsets, weights, out, h, w)
         return out
 
     def forward(self, x_high, x_low):
@@ -357,12 +409,15 @@ class FAAFusionCUDA(_RuntimeTables, FAAFusion):
             not _eligible(self, x_low)
             or self.m != 7
             or self.c_mid != 64
-            or x_low.shape != (1, 256, 256, 256)
-            or x_high.shape != (1, 256, 128, 128)
+            or x_low.ndim != 4 or x_low.shape[:2] != (1, 256)
+            or x_high.ndim != 4 or x_high.shape[:2] != (1, 256)
+            or min(x_low.shape[-2:]) < 7
+            or x_low.numel() // 4 > 2**31 - 1
             or x_high.device != x_low.device
             or x_high.dtype != x_low.dtype
             or not x_low.is_contiguous()
             or x_low.data_ptr() % 16
+            or x_high.data_ptr() % 16
             or self.layer_scale.dtype != torch.float32
             or self.eps != 1e-8
             or self.valid_rhos.numel() != 48
@@ -372,9 +427,11 @@ class FAAFusionCUDA(_RuntimeTables, FAAFusion):
             return super().forward(x_high, x_low)
         with torch.cuda.device(x_low.device):
             first = self._table is None or self._table[0].device != x_low.device
-            up = F.interpolate(
-                x_high, size=x_low.shape[-2:], mode='bilinear', align_corners=False
-            )
+            up = x_high
+            if x_high.shape[-2:] != x_low.shape[-2:]:
+                up = F.interpolate(
+                    x_high, size=x_low.shape[-2:], mode='bilinear', align_corners=False
+                )
             lo, hi = self.proj_low(x_low), self.proj_high(up)
             aligned = self.align(lo, hi)
             recon = self.recon(aligned)

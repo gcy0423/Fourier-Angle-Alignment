@@ -83,7 +83,7 @@ model = dict(
 
 The kernels compile on first use with NVRTC. We tested FP32 inference on Linux with an RTX 3090 (SM 8.6), PyTorch 1.13 and CUDA 11.6.
 
-- `FAAFusionCUDA` accelerates P3-to-P2 fusion for one 1024 × 1024 image with `m=7` and `c_mid=64`.
+- `FAAFusionCUDA` supports variable image sizes, including rectangular inputs, without changing resize or padding settings. It keeps the specialized 1024 × 1024 path. The fast path requires batch size 1, `m=7`, `c_mid=64`, and a low-level feature map of at least 7 × 7.
 - `FAAHeadCUDA` supports 1 to 4096 RoIs of shape `256 × 7 × 7`. Head-only configs keep the standard FPN.
 
 ## 📖 Citation
