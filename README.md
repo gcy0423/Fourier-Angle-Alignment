@@ -71,20 +71,56 @@ Specifically, we also provide the configurations that only apply the FAA Head.
 
 ## 🧩 Plug and Play
 
-The [FAA configs](./configs/faa) use `FAAFusionFPNCUDA` and `FAAHeadCUDA` by default. Training and unsupported inputs use the original implementation. To enable both operators in an existing FAA config, inherit it and override the module types.
+Our proposed modules are designed to be lightweight and highly extensible. You can easily integrate them into your own custom detectors by simply copying the corresponding files.
+
+### 1. FAAFusion
+**File:** `mmrotate/models/necks/faa_cuda.py` (base: `mmrotate/models/necks/faafusion.py`)
+
+`FAAFusionCUDA` serves as a plug-and-play module for the feature pyramid network. It dynamically aligns the orientation of the high-level feature map to match the low-level feature map before fusion.
 
 ```python
-_base_ = './oriented_rcnn_r50_fpn_1x_dota_le90_faa.py'
-
 model = dict(
-    neck=dict(type='FAAFusionFPNCUDA'),
-    roi_head=dict(bbox_head=dict(type='FAAHeadCUDA')))
+    type='OrientedRCNN',
+    ......
+    neck=dict(
+        type='FAAFusionFPNCUDA',
+        in_channels=[256, 512, 1024, 2048],
+        out_channels=256,
+        num_outs=5,
+        fusion_modes=['add', 'add', 'faa'],  # P5→P4: add, P4→P3: add, P3→P2: faa
+        start_level=0,
+        end_level=-1,
+        add_extra_convs='on_input',
+        fam_cfg=dict(m=7, c_mid=64)),
+    ......
+}
+```
+>**Note**: We also provide FAAFusionFPNCUDA in the same file, which is a ready-to-use FPN variant integrating FAAFusionCUDA.
+
+### 2. FAA Head
+**File:** `mmrotate/models/necks/faa_cuda.py` (base: `mmrotate/models/roi_heads/bbox_heads/faa_head.py`)
+
+`FAAHeadCUDA` can directly replace standard RoI heads. It explicitly aligns the 7x7 RoI features to a canonical direction using frequency spectrum analysis, effectively alleviating the task conflict between classification and regression.
+
+```python
+model = dict(
+    type='OrientedRCNN',
+    ......
+    roi_head=dict(
+        type='OrientedStandardRoIHead',
+        ......
+        bbox_head=dict(
+            type='FAAHeadCUDA',
+            in_channels=256,
+            fc_out_channels=1024,
+            roi_feat_size=7,
+            num_classes=15,
+            ......),
+        ......),
+    ......
+}
 ```
 
-The kernels compile on first use with NVRTC. We tested FP32 inference on Linux with an RTX 3090 (SM 8.6), PyTorch 1.13 and CUDA 11.6.
-
-- `FAAFusionCUDA` supports variable image sizes, including rectangular inputs, without changing resize or padding settings. It keeps the specialized 1024 × 1024 path. The fast path requires batch size 1, `m=7`, `c_mid=64`, and a low-level feature map of at least 7 × 7.
-- `FAAHeadCUDA` supports 1 to 4096 RoIs of shape `256 × 7 × 7`. Head-only configs keep the standard FPN.
 
 ## 📖 Citation
 
