@@ -65,6 +65,33 @@ Specifically, we also provide the configurations that only apply the FAA Head.
 | LSKNet-S + FAA Head | 78.27 (+0.78) | le90 | 1x | [config](./configs/faa/lsk_s_fpn_1x_dota_le90_faahead.py) | [checkpoint](https://pan.baidu.com/s/1VuMQcn33I8SMY9oMDfZ4hg?pwd=vmk3) |
 | Strip R-CNN-S + FAA Head | 78.52 (+0.43) | le90 | 1x | [config](./configs/faa/strip_rcnn_s_fpn_1x_dota_le90_faahead.py) | - |
 
+## Optional CUDA inference
+
+The [CUDA inference config](./configs/faa/oriented_rcnn_r50_fpn_1x_dota_le90_faa_cuda.py) runs Oriented R-CNN R50 with the existing DOTA-v1.0 FAA checkpoint. It accelerates per-channel Fourier direction estimation, rotation and patch aggregation. The original configs and training path are unchanged.
+
+The fast path targets Linux, an NVIDIA SM 8.6 GPU, and FP32 inference with `model.eval()` and `torch.no_grad()`. We tested it on an RTX 3090 with PyTorch 1.13 and CUDA 11.6. The [backend](./mmrotate/models/necks/faa_cvpr_cuda_v8.py) compiles on first use and needs the CUDA driver, NVRTC and its builtins. The first eligible forward pass checks the results against the original implementation with zero tolerance. A compilation or comparison failure raises an error.
+
+* **FAAFusion** accelerates the P3-to-P2 step for a single 1024 x 1024 image with 256 FPN channels, `m=7` and `c_mid=64`.
+* **FAA Head** supports 1 to 4096 RoIs of shape `256 x 7 x 7` per call.
+
+Each module uses the original implementation outside its supported input and device settings. Run the following commands from the repository root. The tests need no dataset or checkpoint. The GPU tests are skipped without Linux and an SM 8.6 GPU.
+
+```bash
+python -m unittest discover -s tests/test_models -p test_faa_cuda.py -v
+```
+
+To benchmark, set the DOTA paths in [dotav1.py](./configs/_base_/datasets/dotav1.py) and point `CHECKPOINT` to the Oriented R-CNN R50 FAA weights linked above. Use the same checkpoint, device and test images for both runs. The benchmark excludes the first five iterations.
+
+```bash
+CHECKPOINT=/path/to/oriented_rcnn_r50_faa.pth
+BASE=configs/faa/oriented_rcnn_r50_fpn_1x_dota_le90_faa
+for cfg in "$BASE.py" "${BASE}_cuda.py"; do
+    CUDA_VISIBLE_DEVICES=0 python -m torch.distributed.launch --nproc_per_node=1 \
+        tools/analysis_tools/benchmark.py "$cfg" "$CHECKPOINT" \
+        --max-iter 105 --repeat-num 3 --launcher pytorch
+done
+```
+
 ## 🧩 Plug and Play
 
 Our proposed modules are designed to be lightweight and highly extensible. You can easily integrate them into your own custom detectors by simply copying the corresponding files.
