@@ -3,7 +3,7 @@
 
 ## 📢 News
 
-**2026-12-19** Our updated [CUDA operators](./mmrotate/models/necks/faa_cuda.py) substantially speed up inference for FAAFusion and FAA Head. They are **fully compatible with existing FAA checkpoints and require no retraining**.
+**2026-12-19** Our updated [CUDA operators](./mmrotate/models/necks/faa_cuda.py) substantially speed up inference for FAAFusion and FAA Head. They are **fully compatible with existing FAA checkpoints and require no retraining** on RTX 30s.
 
 The paper is available at [CVF Open Access](https://openaccess.thecvf.com/content/CVPR2026/html/Gu_Fourier_Angle_Alignment_for_Oriented_Object_Detection_in_Remote_Sensing_CVPR_2026_paper.html) and [arXiv](https://arxiv.org/abs/2602.23790).
 
